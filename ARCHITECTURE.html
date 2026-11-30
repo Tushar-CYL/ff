@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>DataQuest Architecture</title>
+<style>
+  :root{
+    --bg:#0a0e17; --bg2:#0d1322; --panel:#111a2e; --ink:#e8eefc; --muted:#8aa0c4;
+    --line:#223150; --bronze:#d98a3d; --silver:#5ec6d6; --gold:#e8b94a;
+    --spark:#2f81f7; --ai:#13a884; --valid:#a371f7; --result:#e8b94a; --src:#4b84c4;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:radial-gradient(1200px 600px at 50% -10%,#15203a 0%,var(--bg) 60%);
+    color:var(--ink);font:15px/1.55 system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;
+    -webkit-font-smoothing:antialiased;padding:28px 16px 64px}
+  .wrap{max-width:1860px;margin:0 auto}
+  header.top{display:flex;flex-wrap:wrap;align-items:flex-end;gap:14px;justify-content:space-between}
+  h1{font-size:27px;margin:0;letter-spacing:.2px}
+  h1 .q{color:var(--silver)}
+  .lead{color:#c3d2ee;margin:10px 0 0;font-size:15px;max-width:900px}
+  .lead b{color:#fff}
+  /* simple/technical switch */
+  .switch{display:inline-flex;background:#0e182c;border:1px solid var(--line);border-radius:999px;padding:4px;gap:4px}
+  .switch button{all:unset;cursor:pointer;padding:7px 16px;border-radius:999px;font-size:13px;font-weight:600;color:var(--muted)}
+  .switch button.on{background:var(--silver);color:#06131c}
+  .hint{color:var(--muted);font-size:12.5px;margin:8px 0 0}
+  .legend{display:flex;flex-wrap:wrap;gap:9px;margin:16px 0 10px}
+  .pill{display:inline-flex;align-items:center;gap:6px;background:#14203a;border:1px solid var(--line);
+    color:var(--muted);border-radius:999px;padding:5px 11px;font-size:12px}
+  .pill b{color:var(--ink);font-weight:600}
+  .dot{width:11px;height:11px;border-radius:3px;display:inline-block}
+  .scroll{overflow-x:auto;border:1px solid var(--line);border-radius:16px;background:
+    linear-gradient(180deg,var(--bg2),#0a0f1c);box-shadow:0 10px 40px -20px #000}
+  svg.flow{display:block;width:100%;min-width:1280px;height:auto}
+  .cap{color:var(--muted);font-size:12px;text-align:center;padding:9px 0 2px}
+  h2{font-size:15px;letter-spacing:.14em;text-transform:uppercase;color:var(--silver);margin:34px 0 14px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:12px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:15px 16px}
+  .card .n{display:flex;align-items:center;gap:9px;font-weight:600;margin-bottom:7px}
+  .card .n .num{width:24px;height:24px;border-radius:50%;display:grid;place-items:center;font-size:12px;
+    color:#061018;font-weight:800;flex:0 0 auto}
+  .card .plain{margin:0;color:#dbe6fb;font-size:13.5px}
+  .card .tech{margin:9px 0 0;color:var(--muted);font-size:12.5px}
+  .card code{background:#0b1324;border:1px solid var(--line);border-radius:5px;padding:1px 5px;color:#cfe0ff;font-size:12px}
+  .platform{display:flex;flex-wrap:wrap;gap:10px;margin-top:6px}
+  .platform .pill{background:#0e182c}
+  footer{color:var(--muted);font-size:12px;margin-top:26px;text-align:center}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div>
+      <h1>Data<span class="q">Quest</span> — How it works</h1>
+    </div>
+    <div style="text-align:right">
+      <div class="switch" id="switch">
+        <button data-m="simple" class="on">🟢 Simple</button>
+        <button data-m="tech">⚙️ Technical</button>
+      </div>
+      <div class="hint">Switch between plain English and technical terms</div>
+    </div>
+  </header>
+
+  <p class="lead" id="lead"><b>DataQuest automatically writes and runs data-quality tests on your data.</b>
+    Read the flow left&nbsp;→&nbsp;right: your data enters on the left, and finished pass/fail results come out on the right. Each numbered step hands its output to the next.</p>
+
+  <div class="legend">
+    <span class="pill"><span class="dot" style="background:var(--src)"></span><b>Where data comes from</b></span>
+    <span class="pill"><span class="dot" style="background:var(--spark)"></span><b>Automatic processing</b></span>
+    <span class="pill"><span class="dot" style="background:var(--ai)"></span><b>AI step</b></span>
+    <span class="pill"><span class="dot" style="background:var(--valid)"></span><b>Safety check / backup</b></span>
+    <span class="pill"><span class="dot" style="background:var(--result)"></span><b>Final results</b></span>
+    <span class="pill">⇢ dashed line = backup / optional path</span>
+  </div>
+
+  <div class="scroll">
+    <svg class="flow" viewBox="0 0 1890 600" id="flow" role="img"
+         aria-label="DataQuest flow: data comes in from files or a database, is cleaned and profiled, the AI writes tests, tests are checked and run on Spark, and results appear on a dashboard"></svg>
+  </div>
+  <div class="cap">Scroll sideways on small screens. Numbers show the order things happen.</div>
+
+  <h2>The 8 steps, explained</h2>
+  <div class="grid" id="story"></div>
+
+  <h2>What runs underneath (the toolbox)</h2>
+  <div class="platform">
+    <span class="pill"><span class="dot" style="background:var(--result)"></span><b>FastAPI</b> — the coordinator that moves work from one step to the next</span>
+    <span class="pill"><span class="dot" style="background:var(--spark)"></span><b>Apache Spark (PySpark)</b> — the engine that crunches big data fast</span>
+    <span class="pill"><span class="dot" style="background:var(--silver)"></span><b>SQLite</b> — the small database that remembers everything</span>
+    <span class="pill"><span class="dot" style="background:var(--bronze)"></span><b>File storage</b> — keeps your uploads + the cleaned copies</span>
+    <span class="pill"><span class="dot" style="background:var(--ai)"></span><b>EY AI gateway (gpt-5.2)</b> — the model that drafts the tests</span>
+  </div>
+
+  <footer>DataQuest architecture · one self-contained file · toggle Simple / Technical at the top.</footer>
+</div>
+
+<script>
+const SVG="http://www.w3.org/2000/svg";
+const COL={src:"#4b84c4",spark:"#2f81f7",ai:"#13a884",valid:"#a371f7",result:"#e8b94a"};
+const flow=document.getElementById("flow");
+function el(n,a){const e=document.createElementNS(SVG,n);for(const k in a)e.setAttribute(k,a[k]);return e;}
+function add(n,a,p){const e=el(n,a);(p||flow).appendChild(e);return e;}
+
+/* ---------- data ---------- */
+const R=58,H=50;
+const N={
+  n1:{x:360,y:280}, n2:{x:572,y:280}, n3:{x:784,y:280},
+  n4:{x:1004,y:212}, n4b:{x:1004,y:410}, n5:{x:1224,y:280},
+  n6:{x:1446,y:280}, n7:{x:1700,y:280}
+};
+const FILE={x:40,y:208,w:176,h:58}, SQL={x:40,y:318,w:176,h:58};
+
+const bands=[
+  {x:300,w:400,color:"#d98a3d",simple:"STEP 1 · BRING DATA IN",tech:"BRONZE · INGESTION"},
+  {x:720,w:862,color:"#5ec6d6",simple:"STEP 2 · BUILD & RUN TESTS",tech:"SILVER · DATA PROCESSING"},
+  {x:1602,w:236,color:"#e8b94a",simple:"STEP 3 · SEE RESULTS",tech:"GOLD · SERVING"}
+];
+
+const nodes=[
+  {k:"n1",step:1,color:COL.spark,icon:"⇪",title:"Connect & bring in",
+     simple:"Bring your data in",tech:"Dataset service · chunked upload",phase:"Phase 1"},
+  {k:"n2",step:2,color:COL.spark,icon:"⚡",title:"Clean & standardize",
+     simple:"Make every dataset uniform",tech:"Arrow → Parquet",phase:"Phase 1"},
+  {k:"n3",step:3,color:COL.spark,icon:"📊",title:"Understand the data",
+     simple:"Learn what's inside",tech:"PySpark column stats",phase:"Phase 1"},
+  {k:"n4",step:4,color:COL.ai,icon:"✦",title:"AI writes the tests",
+     simple:"AI drafts the checks",tech:"gpt-5.2 · JSON mode",phase:"Phase 2 · AI"},
+  {k:"n4b",step:null,color:COL.valid,icon:"≡",title:"Backup test writer",
+     simple:"Used only if AI is off",tech:"rule-based generation",phase:"fallback"},
+  {k:"n5",step:5,color:COL.valid,icon:"✓",title:"Safety-check the tests",
+     simple:"Make sure tests are safe",tech:"SqlValidator · Spark dialect",phase:"Phase 1"},
+  {k:"n6",step:6,color:COL.spark,icon:"▶",title:"Run the tests",
+     simple:"Run every test on your data",tech:"Spark SQL · source/target views",phase:"Phase 4 · Spark"},
+  {k:"n7",step:7,color:COL.result,icon:"★",title:"See the results",
+     simple:"Pass / fail on a dashboard",tech:"test_runs · history · CSV export",phase:"Phase 5"}
+];
+
+const edges=[
+  {a:"FILE",b:"n1",simple:"your files",tech:"upload",color:COL.src},
+  {a:"SQL",b:"n1",simple:"from a database",tech:"pyodbc read",color:COL.src,dash:1,yo:6},
+  {a:"n1",b:"n2",simple:"your data",tech:"raw data",color:COL.spark},
+  {a:"n2",b:"n3",simple:"clean data",tech:"normalized",color:COL.spark},
+  {a:"n3",b:"n4",simple:"data summary",tech:"schema + profile",color:COL.ai},
+  {a:"n3",b:"n4b",simple:"",tech:"",color:COL.valid,dash:1,yo:8},
+  {a:"n4",b:"n5",simple:"draft tests",tech:"AI test SQL",color:COL.ai},
+  {a:"n4b",b:"n5",simple:"backup tests",tech:"fallback cases",color:COL.valid,dash:1,yo:8},
+  {a:"n5",b:"n6",simple:"approved tests",tech:"validated cases",color:COL.valid},
+  {a:"n6",b:"n7",simple:"the results",tech:"pass / fail / blocked",color:COL.result}
+];
+
+/* ---------- helpers ---------- */
+function hexPts(cx,cy){return [[cx-R/2,cy-H],[cx+R/2,cy-H],[cx+R,cy],[cx+R/2,cy+H],[cx-R/2,cy+H],[cx-R,cy]].map(p=>p.join(",")).join(" ");}
+function anchor(id,side){ // right/left anchor point
+  if(id==="FILE") return {x:FILE.x+FILE.w, y:FILE.y+FILE.h/2};
+  if(id==="SQL")  return {x:SQL.x+SQL.w,  y:SQL.y+SQL.h/2};
+  const n=N[id]; return side==="r"?{x:n.x+R,y:n.y}:{x:n.x-R,y:n.y};
+}
+
+/* ---------- defs (arrows) ---------- */
+const defs=add("defs",{});
+["s","d"].forEach(k=>{
+  const m=add("marker",{id:"ar-"+k,viewBox:"0 0 10 10",refX:"8",refY:"5",markerWidth:"7.5",markerHeight:"7.5",orient:"auto-start-reverse"},defs);
+  add("path",{d:"M0 0 L10 5 L0 10 z",fill:"#9fb6da","fill-opacity":k==="d"?"0.6":"0.95"},m);
+});
+
+/* ---------- bands ---------- */
+const bandEls=[];
+bands.forEach(bd=>{
+  const g=add("g",{});
+  add("rect",{x:bd.x,y:150,width:bd.w,height:360,rx:18,fill:bd.color,"fill-opacity":"0.05",
+    stroke:bd.color,"stroke-opacity":"0.5","stroke-dasharray":"2 7","stroke-width":"1.5"},g);
+  const bg=add("rect",{x:bd.x+16,y:164,width:20,height:22,rx:6,fill:bd.color,"fill-opacity":"0.16"},g);
+  const t=add("text",{x:bd.x+24,y:179,fill:bd.color,"font-size":"11.5","font-weight":"800","letter-spacing":"1.4"},g);
+  t.textContent=bd.simple;
+  bandEls.push({t,bg,bd});
+});
+
+/* ---------- edges (under nodes) ---------- */
+const edgeEls=[];
+edges.forEach(e=>{
+  const p1=anchor(e.a,"r"), p2=anchor(e.b,"l");
+  const y1=p1.y+(e.yo&&e.a!=="FILE"&&e.a!=="SQL"?e.yo:0), y2=p2.y+(e.yo?e.yo:0);
+  const mx=(p1.x+p2.x)/2;
+  add("path",{d:`M ${p1.x} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${p2.x} ${y2}`,fill:"none",
+    stroke:e.color,"stroke-width":e.dash?1.6:2.6,"stroke-opacity":e.dash?0.5:0.85,
+    "stroke-dasharray":e.dash?"4 6":"none","marker-end":"url(#ar-"+(e.dash?"d":"s")+")"});
+  // label pill
+  const lx=mx, ly=(y1+y2)/2-10;
+  const rect=add("rect",{rx:9,fill:"#0c1526",stroke:e.color,"stroke-opacity":"0.6","stroke-width":"1"});
+  const txt=add("text",{x:lx,y:ly+2,fill:"#cfe0ff","font-size":"11.5","text-anchor":"middle"});
+  edgeEls.push({rect,txt,e,lx,ly});
+});
+
+/* ---------- source boxes ---------- */
+add("text",{x:128,y:184,fill:"#8aa0c4","font-size":"11","font-weight":"800","letter-spacing":"1.5","text-anchor":"middle"}).textContent="YOUR DATA";
+function sbox(b,icon,title,sub){
+  const g=add("g",{});
+  add("rect",{x:b.x,y:b.y,width:b.w,height:b.h,rx:12,fill:"#10203a",stroke:COL.src,"stroke-opacity":"0.75","stroke-width":"1.5"},g);
+  add("rect",{x:b.x+11,y:b.y+b.h/2-16,width:32,height:32,rx:8,fill:COL.src,"fill-opacity":"0.18",stroke:COL.src,"stroke-opacity":"0.6"},g);
+  add("text",{x:b.x+27,y:b.y+b.h/2+6,"font-size":"16","text-anchor":"middle"},g).textContent=icon;
+  add("text",{x:b.x+52,y:b.y+b.h/2-2,fill:"#eaf2ff","font-size":"14","font-weight":"700"},g).textContent=title;
+  add("text",{x:b.x+52,y:b.y+b.h/2+15,fill:"#8aa0c4","font-size":"11"},g).textContent=sub;
+}
+sbox(FILE,"▤","Files","Excel · CSV · spreadsheets");
+sbox(SQL,"🗄","Database","SQLite · SQL Server");
+
+/* ---------- hex nodes ---------- */
+const subEls=[];
+nodes.forEach(nd=>{
+  const {x,y}=N[nd.k]; const g=add("g",{});
+  add("polygon",{points:hexPts(x,y),fill:"#0e1a30",stroke:nd.color,"stroke-width":"2.6"},g);
+  add("polygon",{points:hexPts(x,y),fill:nd.color,"fill-opacity":"0.10"},g);
+  add("text",{x,y:y+8,"font-size":"23","text-anchor":"middle"},g).textContent=nd.icon;
+  add("text",{x,y:y+H+22,fill:"#eaf2ff","font-size":"13.5","font-weight":"700","text-anchor":"middle"},g).textContent=nd.title;
+  const sub=add("text",{x,y:y+H+39,fill:"#9fb2d4","font-size":"11.5","text-anchor":"middle"},g);
+  sub.textContent=nd.simple; subEls.push({sub,nd});
+  // step number badge
+  if(nd.step){
+    add("circle",{cx:x-R+6,cy:y-H+4,r:14,fill:nd.color,stroke:"#0a0e17","stroke-width":"2.5"},g);
+    add("text",{x:x-R+6,y:y-H+9,fill:"#06131c","font-size":"13","font-weight":"800","text-anchor":"middle"},g).textContent=nd.step;
+  }
+  // phase chip
+  if(nd.phase){
+    const w=nd.phase.length*6+16;
+    add("rect",{x:x-w/2,y:y-H-28,width:w,height:18,rx:9,fill:nd.color,"fill-opacity":"0.16",stroke:nd.color,"stroke-opacity":"0.5"},g);
+    add("text",{x,y:y-H-15,fill:nd.color,"font-size":"10.5","font-weight":"700","text-anchor":"middle"},g).textContent=nd.phase;
+  }
+});
+
+/* Phase-3 note */
+const g3=add("g",{});
+add("rect",{x:1100,y:478,width:320,height:30,rx:8,fill:"#0c1526",stroke:"#5ec6d6","stroke-opacity":"0.5","stroke-dasharray":"3 5"},g3);
+const p3=add("text",{x:1116,y:497,fill:"#9fd6e0","font-size":"11.5"},g3);
+p3.textContent="Also: a speed/scale report  ·  GET /benchmarks/scalability";
+
+/* ---------- size the edge-label pills ---------- */
+function sizeLabels(){
+  edgeEls.forEach(o=>{
+    const s=o.txt.textContent;
+    if(!s){o.rect.setAttribute("width","0");o.rect.setAttribute("height","0");o.txt.setAttribute("opacity","0");return;}
+    o.txt.setAttribute("opacity","1");
+    const w=s.length*6.3+16;
+    o.rect.setAttribute("x",o.lx-w/2);o.rect.setAttribute("y",o.ly-12);
+    o.rect.setAttribute("width",w);o.rect.setAttribute("height",19);
+  });
+}
+
+/* ---------- story cards ---------- */
+const story=[
+ {num:1,c:"spark",t:"Connect & bring in",plain:"You upload a file (Excel/CSV) or point DataQuest at a database table. It pulls the data in — large files arrive in small chunks so nothing times out.",tech:"Dataset service · chunked upload · SQLAlchemy + pyodbc for SQL"},
+ {num:2,c:"spark",t:"Clean & standardize",plain:"Whatever the source, the data is converted into one tidy, consistent format so every later step works the same way.",tech:"Normalized to a Parquet file (Arrow) in local storage"},
+ {num:3,c:"spark",t:"Understand the data",plain:"DataQuest scans each column and learns the basics — how full it is, how many unique values, the smallest and largest. This is what the AI reads before writing tests.",tech:"PySpark profiling → the profiles table (completeness, uniqueness, min/max, type)"},
+ {num:4,c:"ai",t:"AI writes the tests",plain:"The AI looks at that data summary plus your request and drafts the actual quality checks — for missing values, duplicates, bad numbers, mismatches between two tables, and more.",tech:"EY Azure OpenAI gpt-5.2 (JSON mode) → Spark-SQL test cases across source / target / reconciliation scopes"},
+ {num:"↻",c:"valid",t:"Backup test writer",plain:"If the AI is switched off or unavailable, simple built-in rules generate basic tests instead — so the process never stops.",tech:"Deterministic rule-based generation (null / row-count / range)"},
+ {num:5,c:"valid",t:"Safety-check the tests",plain:"Before anything runs, each test is checked to be read-only and safe — it can only look at your data, never change it. Anything odd is fixed once or dropped.",tech:"SqlValidator · read-only · Spark dialect · only the source/target views"},
+ {num:6,c:"spark",t:"Run the tests",plain:"Every approved test is run against your real data. Each one comes back as Passed, Failed (with the bad rows), or Blocked.",tech:"TestExecutionService · Spark SQL over temp views source/target"},
+ {num:7,c:"result",t:"See the results",plain:"Results appear on a dashboard with pass/fail counts and history, and you can download them as a CSV report to share.",tech:"test_runs table · run history + snapshot · run_<id>_results.csv"}
+];
+const sc=document.getElementById("story");
+story.forEach(s=>{
+  const col=COL[s.c];
+  const d=document.createElement("div");d.className="card";
+  d.innerHTML=`<div class="n"><span class="num" style="background:${col}">${s.num}</span>${s.t}</div>
+    <p class="plain">${s.plain}</p>
+    <p class="tech"><b style="color:#9fb2d4">Under the hood:</b> ${s.tech}</p>`;
+  sc.appendChild(d);
+});
+
+/* ---------- mode toggle ---------- */
+function setMode(m){
+  const simple=(m==="simple");
+  subEls.forEach(o=>o.sub.textContent=simple?o.nd.simple:o.nd.tech);
+  edgeEls.forEach(o=>o.txt.textContent=simple?o.e.simple:o.e.tech);
+  bandEls.forEach(o=>o.t.textContent=simple?o.bd.simple:o.bd.tech);
+  p3.textContent=simple?"Also: a speed/scale report  ·  GET /benchmarks/scalability"
+                       :"Phase 3 · scalability benchmarks → GET /benchmarks/scalability";
+  sizeLabels();
+}
+document.getElementById("switch").addEventListener("click",ev=>{
+  const b=ev.target.closest("button"); if(!b)return;
+  [...ev.currentTarget.children].forEach(x=>x.classList.toggle("on",x===b));
+  setMode(b.dataset.m);
+});
+setMode("simple");
+</script>
+</body>
+</html>

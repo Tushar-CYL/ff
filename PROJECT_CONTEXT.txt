@@ -1,0 +1,534 @@
+================================================================================
+ DATAQUEST — FULL PROJECT CONTEXT  (for sharing with GPT / managers)
+================================================================================
+Purpose of THIS file:
+  This is a complete, plain-English description of the DataQuest project —
+  what it is, how it is built (backend + frontend), which technology is used
+  and WHY, the data flow, the development phases, what was built, how it was
+  tested, and an FAQ. Paste this whole file into GPT as context. After that,
+  GPT will understand the project well enough to answer most questions a
+  manager might ask. Where something is a design choice or a known limitation,
+  it is clearly marked.
+
+  Last updated: 2026-11-30
+  Companion file: ARCHITECTURE.html (a visual diagram of the same flow, with a
+  "Simple / Technical" toggle — open it in any browser).
+
+================================================================================
+ 1. ONE-PARAGRAPH SUMMARY (the elevator pitch)
+================================================================================
+DataQuest is an application that AUTOMATICALLY WRITES AND RUNS DATA-QUALITY
+TESTS on a user's data. The user connects their data (an Excel/CSV file or a
+database table), and DataQuest profiles it, uses an AI model to draft quality
+checks (for missing values, duplicates, bad numbers, mismatches between two
+tables, etc.), safety-checks those checks, runs them at scale on Apache Spark,
+and shows the results (Passed / Failed / Blocked) on a dashboard that can be
+exported to CSV. It turns a slow, manual job (a data engineer hand-writing
+hundreds of SQL checks) into a few clicks.
+
+================================================================================
+ 2. THE PROBLEM IT SOLVES
+================================================================================
+- Data teams must constantly check that incoming data is correct (complete,
+  unique, in range, consistent across tables). Writing these checks by hand is
+  slow, repetitive, and error-prone.
+- DataQuest removes most of that manual work: it understands the data, lets an
+  AI propose the right tests for THAT specific dataset, and runs them for you.
+- It also compares two datasets ("reconciliation") — e.g. does the processed
+  table still match the source table after a transformation?
+
+================================================================================
+ 3. HIGH-LEVEL ARCHITECTURE (text diagram)
+================================================================================
+Data flows LEFT -> RIGHT. Your data enters on the left; pass/fail results come
+out on the right. The pipeline is grouped into 3 layers (a common
+"Bronze / Silver / Gold" data pattern):
+
+  BRONZE (bring data in)      SILVER (build & run the tests)          GOLD (serve)
+  ------------------------    -------------------------------------   ------------
+  [Files: CSV/Excel] -\                                 (AI)
+                        >--> (1)Connect -> (2)Normalize ->(3)Profile ->(4)AI writes
+  [Database: SQL]    -/        & ingest     to Parquet     columns      the tests
+                                                              |            |
+                                                              |      (backup) rule
+                                                              |      based writer
+                                                              v            |
+                                               (5)Safety-check (Validate) <+
+                                                              |
+                                                              v
+                                               (6)Run tests on Spark
+                                                              |
+                                                              v
+                                               (7)Results -> (8)Dashboard + CSV export
+
+  Legend of node types:
+    - "Automatic processing" steps run on Apache Spark / Python.
+    - "AI step" = the large language model (gpt-5.2) drafting tests.
+    - "Safety check / backup" = SQL validation and the rule-based fallback.
+    - "Final results" = the dashboard and CSV export.
+
+Cross-cutting platform (runs underneath every step):
+    - FastAPI      : the coordinator (API + moving work step to step)
+    - PySpark      : the engine that profiles data and runs the tests fast
+    - SQLite       : the small database that remembers everything
+    - File storage : keeps raw uploads + the cleaned (Parquet) copies
+    - EY AI gateway: the gpt-5.2 model that drafts the tests
+
+================================================================================
+ 4. TECHNOLOGY STACK — WHAT IS USED AND WHY
+================================================================================
+BACKEND (Python)
+  - FastAPI            -> The web/API framework. Exposes REST endpoints and
+                          orchestrates the workflow (step 1 -> step 8). Chosen
+                          for speed, async support, and automatic API docs.
+  - SQLite             -> The metadata/state database. Stores workflows,
+                          datasets, profiles, test cases, runs, and jobs.
+                          Chosen because it needs NO server to install — it is a
+                          single file. (Important: the office laptop could not
+                          run PostgreSQL, so SQLite was used; the code is written
+                          to be portable to a bigger database later.)
+  - PySpark 4.3        -> Apache Spark via Python. The heavy-lifting engine used
+                          for (a) profiling data and (b) running the test SQL.
+                          Handles large tables (millions of rows) by processing
+                          in parallel. Requires Java 17 underneath (a portable
+                          JDK + winutils + HADOOP_HOME are set up on Windows).
+  - PyArrow / Parquet  -> Data is normalized into the Parquet columnar file
+                          format. Parquet is compact and is what Spark reads
+                          fastest. One tidy format for both file and SQL inputs.
+  - SQLAlchemy + pyodbc-> The SQL connector. SQLAlchemy builds the DB engine;
+                          pyodbc talks to SQL Server. Locally it connects to
+                          SQLite; in production it connects to SQL Server. The
+                          driver is auto-detected.
+  - openai (EY gateway)-> Client library used to call the EY Incubator Azure
+                          OpenAI gateway (model gpt-5.2) in JSON mode. This is
+                          the "brain" that drafts the test cases. Rate-limited
+                          (~15 requests/min).
+  - Pydantic           -> Defines and validates all request/response data shapes
+                          (schemas), so bad data is rejected early.
+
+FRONTEND (TypeScript)
+  - React + Vite       -> The user interface (the wizard + dashboard). Vite is
+                          the fast dev server / build tool.
+  - Zustand            -> Lightweight state management. Remembers the user's
+                          progress across the wizard steps (saved in the browser
+                          session so a refresh does not lose work).
+  - react-router-dom   -> Page routing (Setup / Assessment / Build / Run /
+                          Dashboard pages).
+  - "data mode" switch -> A config flag (VITE_DATAQUEST_DATA_MODE = api | mock).
+                          In "api" mode the UI talks to the REAL backend (this is
+                          what is used). "mock" mode was only early sample data.
+
+================================================================================
+ 5. THE DATA FLOW — THE 8 STEPS IN DETAIL
+================================================================================
+STEP 1 — CONNECT & INGEST  (Bronze)
+  The user uploads a file (CSV/JSON/XLSX/Parquet) OR connects to a SQL table.
+  Large files are received in small chunks so nothing times out. SQL tables are
+  read through SQLAlchemy + pyodbc.
+  Code: app/services/dataset_service.py, app/services/sql_connector_service.py
+
+STEP 2 — NORMALIZE  (Bronze)
+  Whatever the source, the data is converted to one canonical Parquet file in
+  local storage. This means every later step works the same way regardless of
+  where the data came from.
+  Code: dataset_service.finalize_table()  (writes Arrow -> Parquet)
+
+STEP 3 — PROFILE  (Silver)  *** uses PySpark ***
+  Spark scans every column and computes a summary: how full it is (completeness),
+  how many unique values, the min and max, and the data type. This summary is
+  stored and becomes the context the AI reads.
+  Code: app/services/profiling_service.py
+
+STEP 4 — AI GENERATE  (Silver)  *** uses the AI model ***
+  The AI (gpt-5.2) receives: the source schema, the target schema, the per-column
+  profile, and the user's request. It returns a set of test cases as JSON. Each
+  test has a name, a scope (source-quality / target / reconciliation), and a
+  Spark-SQL query (source_query and/or target_query) that references only two
+  views named "source" and "target".
+  Code: app/test_cases/generation/ai_generator.py, app/llm/client.py, app/llm/prompts.py
+  BACKUP: If the AI is disabled or errors, a rule-based generator produces basic
+  tests (null checks, row counts, ranges) so the process never fails.
+  Code: app/services/test_case_service.py (deterministic fallback)
+
+STEP 5 — VALIDATE SQL  (Silver)
+  Before anything runs, each generated SQL query is checked to be READ-ONLY and
+  safe: it may only read the "source"/"target" views and must be valid Spark SQL.
+  Invalid queries get ONE AI "repair" attempt, and if still invalid they are
+  dropped. This guarantees a test can look at data but never change it.
+  Code: app/test_cases/validation/sql_validator.py
+
+STEP 6 — EXECUTE  (Silver)  *** uses PySpark ***
+  Spark loads the normalized Parquet files as temporary tables named "source"
+  and "target", then runs each test's SQL. Result per test:
+     - 0 rows returned      -> PASSED  (nothing wrong)
+     - some rows returned   -> FAILED  (and the failing rows are captured)
+     - the query errored    -> BLOCKED (e.g. a value could not be parsed)
+  For reconciliation tests it runs on both source and target and compares.
+  Code: app/services/test_execution_service.py
+
+STEP 7 — RESULTS  (Gold)
+  The run and every per-test result are saved to the "test_runs" table with
+  counts of passed/failed/blocked, timing, and failing-row previews.
+
+STEP 8 — DASHBOARD + EXPORT  (Gold)
+  The dashboard shows real run history and lets the user open any past run to
+  see its datasets, profiles, test cases, and per-test results. Results can be
+  downloaded as a CSV file named run_<id>_results.csv.
+  Code: app/services/dashboard_service.py, app/api/v1/endpoints/dashboard.py
+
+(Async note: long steps like profiling, generation, and execution return a
+"job id" immediately, and the UI polls GET /jobs/{id} until it is done, so the
+browser never freezes.)
+
+================================================================================
+ 6. BACKEND — STRUCTURE & RESPONSIBILITIES
+================================================================================
+Location: Data Quest/backend/
+Framework: FastAPI. Started with uvicorn on port 8010 (dev).
+
+Key modules:
+  app/main.py                         -> Creates the FastAPI app.
+  app/container.py                    -> "AppContainer": wires all repositories
+                                         and services together (dependency
+                                         injection). One place that builds
+                                         everything.
+  app/core/config.py                  -> Settings (paths, Spark on/off) and
+                                         LlmSettings (reads EYQ_* keys for the AI
+                                         gateway from the .env file).
+  app/persistence/database.py         -> SQLite connection + table setup.
+  app/persistence/repositories.py     -> Data-access classes:
+                                         WorkflowRepository, DatasetRepository,
+                                         ProfileRepository, TestCaseRepository,
+                                         TestRunRepository, JobRepository.
+  app/services/                       -> Business logic:
+                                         - dataset_service.py       (ingest/normalize/preview)
+                                         - sql_connector_service.py (SQL ingest)
+                                         - profiling_service.py     (Spark profiling)
+                                         - test_case_service.py     (generate: AI + fallback)
+                                         - test_execution_service.py(Spark run)
+                                         - workflow_service.py      (workflow state)
+                                         - dashboard_service.py     (run history + snapshot)
+  app/connectors/sql_connector.py     -> SQLAlchemy/pyodbc connector (SQLite now,
+                                         SQL Server ready).
+  app/llm/client.py, app/llm/prompts.py -> EY AI gateway client + the generation
+                                         prompt.
+  app/test_cases/generation/ai_generator.py -> Builds AI context, calls the model,
+                                         validates + repairs results.
+  app/test_cases/validation/sql_validator.py -> Safety/validity check of SQL.
+  app/spark/                          -> Spark session manager + configuration.
+  app/storage/local_storage.py        -> Saves raw uploads + normalized Parquet.
+  app/api/v1/                         -> HTTP endpoints + router.
+  app/schemas/                        -> Pydantic request/response models.
+  app/benchmarks/                     -> Phase 3 scalability numbers (read-only API).
+
+================================================================================
+ 7. DATABASE (SQLite) — MAIN TABLES
+================================================================================
+  workflows    : one per user session/project.
+                 columns: id, name, scope, status, current_step, created_at
+  datasets     : each connected file/table.
+                 columns: id, workflow_id, side(source|target), connector(file|sql),
+                 file_format, status, columns, row_count, column_count, ...
+  profiles     : per-dataset column statistics from profiling.
+  test_cases   : the tests (AI-generated or imported/manual).
+                 columns: id, workflow_id, name, scope, source_query,
+                 target_query, priority, origin(generated|manual), created_at
+  test_runs    : each execution run + its results.
+                 columns: id, workflow_id, status, test_case_ids_json,
+                 started_at, completed_at, results_json, error, created_at
+  jobs         : tracks long-running async tasks (profiling/generate/execute).
+
+================================================================================
+ 8. THE TEST-CASE MODEL (important to understand)
+================================================================================
+Every test case has:
+  - scope: one of
+       source_check    -> a quality rule on the source data
+                          (e.g. "no null IDs", "amount >= 0", "unique key")
+       target_check    -> a quality rule on the target/processed data
+       reconciliation  -> compares source vs target
+                          (e.g. "row counts match", "totals match within 0.5%")
+  - source_query / target_query: the actual Spark-SQL that runs. It can only
+       read two views: "source" and "target".
+  - origin: "generated" (written by the AI) or "manual" (imported from a CSV or
+       hand-created by the user). The UI shows AI ones as "AI generated".
+  - priority: low / medium / high.
+
+================================================================================
+ 9. FRONTEND — STRUCTURE & THE 5-STEP WIZARD
+================================================================================
+Location: Data Quest/frontend/   (React + Vite + TypeScript, dev port 5173)
+
+The user moves through a 5-step wizard, then views the Dashboard:
+  1) SETUP       -> connect data (upload files or connect a SQL table).
+  2) ASSESSMENT  -> see the profile of each dataset (both source and target)
+                    and compare them.
+  3) BUILD       -> get test cases:
+                    - "Generate with AI" (the main path), OR
+                    - "I have test cases" (upload a CSV of tests), OR
+                    - create one manually.
+  4) RUN         -> run the chosen tests and watch pass/fail results appear.
+  5) DASHBOARD   -> history of all past runs; open any run to see full detail;
+                    export CSV.
+
+State: the wizard progress is kept with Zustand in the browser session
+(keys dataquest-flow-v2 and dataquest.backend-session.v1), so a page refresh
+does not lose progress. The frontend talks to the backend through small API
+service files (e.g. testCaseApi.ts, testRunApi.ts, dashboardApi.ts,
+sqlConnectorApi.ts) that translate the backend's data into the shapes the UI
+shows.
+
+================================================================================
+ 10. THE AI GENERATION (PHASE 2) — HOW IT ACTUALLY WORKS
+================================================================================
+1) Build context: the generator collects the columns + types (from the dataset)
+   and the per-column stats (from profiling). This is the "schema + light
+   profile" the model reasons over.
+2) Call the model: it sends that context plus the user's prompt to the EY Azure
+   OpenAI gateway (gpt-5.2) in JSON mode and asks for a list of test cases, each
+   with Spark-SQL referencing only "source"/"target".
+3) Validate + repair: each returned SQL is checked by SqlValidator. If invalid,
+   the model is asked once to repair it; still invalid -> dropped.
+4) Persist: valid tests are stored with origin="generated" (shown as "AI
+   generated" in the UI).
+Honest note: this reuses the quest_ai "generation brain" (prompts + schema/
+profile context) but runs on SQLite. It produces high-quality AI tests + SQL
+validation; it does not copy quest_ai's Postgres-validated detection baselines.
+
+================================================================================
+ 11. PYSPARK — EXACTLY WHAT IT DOES HERE
+================================================================================
+PySpark (Apache Spark) is the fast "calculator for tables". It is used in TWO
+places and nowhere else:
+
+  A) PROFILING (Step 3): Spark reads the cleaned Parquet and, in one fast pass,
+     computes each column's completeness, unique count, min, max, and type.
+
+  B) EXECUTION (Step 6): Spark registers the normalized Parquet as temporary
+     tables "source" and "target", then runs each test's SQL query against the
+     real data and counts the rows returned (0 = pass, some = fail, error =
+     blocked). For reconciliation it runs on both sides and compares.
+
+Why Spark: it processes millions of rows in parallel, so hundreds of tests over
+large tables finish in seconds instead of looping row by row.
+Setup requirement: Spark needs Java 17; on Windows a portable JDK + winutils +
+HADOOP_HOME are configured. The data is kept in Parquet because Spark reads it
+fastest.
+
+================================================================================
+ 12. THE SQL CONNECTOR — LOCAL NOW, PRODUCTION-READY
+================================================================================
+- Built on SQLAlchemy. If the connection path points to a .db/.sqlite file it
+  uses SQLite; otherwise it builds a SQL Server connection (mssql+pyodbc, with
+  TrustServerCertificate=yes) and AUTO-DETECTS the installed ODBC driver
+  (tries "ODBC Driver 18/17 for SQL Server", "SQL Server Native Client 11.0",
+  then "SQL Server").
+- Functions: test the connection, list tables, read a table into Arrow, then
+  ingest it into the pipeline exactly like an uploaded file.
+- This means local testing uses SQLite, but the SAME code connects to a real
+  SQL Server in production with no rewrite. (An unreachable server correctly
+  returns a clean "cannot connect" error — that is expected behaviour, not a
+  bug.)
+
+================================================================================
+ 13. THE PHASES — WHAT EACH ONE IS AND ITS STATUS
+================================================================================
+Phase 1 — CORE ENGINE                                          [DONE]
+  Ingestion, normalization, profiling, deterministic (rule-based) test
+  generation, SQL validation, Spark execution, and workflow orchestration.
+
+Phase 2 — AI TEST GENERATION                                   [DONE]
+  Using the EY Azure OpenAI gateway (gpt-5.2) to draft test cases from the data
+  schema + profile + user prompt. Integrated into the Build step so the existing
+  "Generate" button returns real AI tests.
+
+Phase 3 — SCALABILITY STUDY                                    [DONE, data-only]
+  A study of how far the system scales (rows into the millions; many columns)
+  and how AI recall holds up across dataset widths and amounts of documentation.
+  Exposed as a read-only API: GET /benchmarks/scalability. No UI.
+
+Phase 4 — SPARK EXECUTION                                      [DONE]
+  Actually running the AI-generated SQL on a real PySpark environment and
+  producing Passed/Failed/Blocked with failing-row previews. A real Spark env
+  (Java 17 + PySpark 4.3 + winutils) was installed and verified.
+
+Phase 5 — ORCHESTRATION                                        [DONE]
+  The end-to-end workflow state machine (Setup->...->Dashboard), plus real run
+  history and per-run snapshots on the dashboard.
+
+================================================================================
+ 14. WHAT WAS BUILT / INTEGRATED IN THIS PROJECT (the work delivered)
+================================================================================
+Starting point: an existing React frontend + FastAPI backend ("Data Quest"),
+plus a separate research engine ("quest_ai") where Phases 2 & 3 were proven.
+The goal was to make the product app actually do Phases 2–5 on real data, with
+NO mock data anywhere.
+
+Delivered:
+  - AI generation built natively into the Data Quest backend on SQLite (Phase 2).
+  - A real SQL connector (SQLite now, SQL Server production-ready via pyodbc).
+  - A real PySpark execution environment (JDK 17 + PySpark 4.3 + winutils) so
+    AI-generated SQL actually runs (Phase 4).
+  - A real Dashboard: new backend endpoints GET /runs (run history) and
+    GET /runs/{id}/snapshot (full detail of a past run). The old mock dashboard
+    data was removed.
+  - A real bulk "I have test cases" CSV import: it parses the file and persists
+    each test to the backend so imported tests are real and executable.
+  - A fix so BOTH source AND target datasets get profiled in the Assessment step
+    (previously only the active tab was profiled).
+  - Phase 3 scalability numbers exposed as a read-only endpoint.
+  - A single-file launcher and helper scripts to run backend + frontend.
+  - This documentation + a visual architecture diagram (ARCHITECTURE.html).
+
+Result: in "api" mode every core path is REAL — upload (file + SQL), profiling
+(both sides), AI generation, import, run/results, and the dashboard list + detail.
+
+================================================================================
+ 15. TESTING — WHAT WAS TESTED AND THE RESULTS
+================================================================================
+Testing was done end-to-end in a real browser (Playwright automation), covering
+every frontend component and both data paths (CSV and SQL), from simple to
+complex ("harder to harder").
+
+Verified working:
+  - CSV upload: data read correctly; profiling shows correct column stats.
+  - SQL connector: connects, lists real tables, ingests them.
+  - AI generation: produced real test cases (e.g. ~36 for a CSV dataset, ~40 for
+    a SQL dataset), labelled "AI generated".
+  - "Harder to harder" datasets from 3 columns up to 120 columns: generation
+    scaled and executed, with correct defect detection in most cases.
+  - Spark execution caught real defects (e.g. a negative value row -> Failed;
+    a source/target row-count mismatch 5 vs 4 -> Failed; clean columns -> Passed).
+  - Bulk CSV import: 3 imported tests persisted with real backend ids, then ran
+    with correct results (kwh<0 -> Failed/1 row; meter_id not null -> Passed;
+    5-vs-4 row count -> Failed).
+  - Dashboard: shows real run history and real per-run detail (summary, datasets,
+    test cases, per-test results) and exports a CSV.
+
+Example real export reviewed (run_25e76505..., 78 tests):
+    41 Passed, 24 Failed, 13 Blocked.
+  - The 24 Failed were genuine data defects (correctly caught).
+  - The 13 Blocked were NOT data problems — they were generated-SQL bugs (see
+    Known Limitations).
+
+================================================================================
+ 16. KNOWN LIMITATIONS / THINGS TO IMPROVE (be honest with the manager)
+================================================================================
+  1) Some AI-generated SQL uses STRICT casting/date-parsing (CAST(... AS DOUBLE),
+     strict date parse). When a value is empty or dirty, the query ERRORS instead
+     of returning pass/fail -> the test shows as "Blocked". Fix: instruct the AI
+     (in the prompt) to use try_cast / try_to_date so dirty values become NULL
+     instead of erroring. This would convert most Blocked tests into real
+     pass/fail results. (Known; fix identified, not yet applied.)
+  2) Occasional DUPLICATE tests when generation runs more than once (near-
+     identical checks). Could be de-duplicated.
+  3) The dashboard "Run again" on a historical run still reconstructs the run
+     with placeholder data (a minor edge feature); the normal flow is fully real.
+  4) SQLite is used instead of PostgreSQL (office-laptop constraint). The code is
+     written to move to a larger database later without a rewrite.
+
+================================================================================
+ 17. KEY API ENDPOINTS (backend, base path /api/v1)
+================================================================================
+  POST /workflows                               create a workflow
+  POST /workflows/{id}/datasets                 upload a file dataset
+  POST /connectors/sql/test                     test a SQL connection
+  POST /connectors/sql/tables                   list tables in a SQL source
+  POST /workflows/{id}/datasets/sql             ingest a SQL table
+  POST /workflows/{id}/datasets/{id}/profile    profile a dataset (Spark)
+  POST /workflows/{id}/test-cases/generate      AI-generate test cases
+  POST /test-cases                              create/import one test case
+  GET  /workflows/{id}/test-cases               list a workflow's test cases
+  POST /workflows/{id}/runs                     execute the chosen tests (Spark)
+  GET  /runs                                    dashboard: all run history
+  GET  /runs/{id}/snapshot                      dashboard: full detail of one run
+  GET  /benchmarks/scalability                  Phase 3 scalability numbers
+  GET  /jobs/{id}                               poll a long-running async job
+
+================================================================================
+ 18. HOW TO RUN IT (developer, Windows)
+================================================================================
+  Backend : from Data Quest/backend, start uvicorn on port 8010 with Spark env
+            vars set (JAVA_HOME -> portable JDK 17, HADOOP_HOME -> winutils).
+            A helper script run_dq_backend.ps1 sets these and launches it.
+  Frontend: from Data Quest/frontend, run the Vite dev server (port 5173) with
+            VITE_DATAQUEST_DATA_MODE=api and the API base URL pointing to
+            http://127.0.0.1:8010/api/v1.
+  AI keys : the EY gateway keys (EYQ_* values) are read from a .env file. These
+            are secret and must never be printed or shared.
+  There is also a single-file launcher (run_all.py) that starts both and opens
+  the browser.
+
+================================================================================
+ 19. GLOSSARY (plain meanings of terms a manager might hear)
+================================================================================
+  Data quality test : a rule that checks the data is correct (no blanks, no
+                       duplicates, numbers in range, two tables match, etc.).
+  Profiling          : automatically summarizing a dataset's columns (fullness,
+                       uniqueness, min/max, type).
+  Reconciliation     : comparing two datasets to confirm they still match.
+  Spark / PySpark    : a big-data engine that processes huge tables fast, in
+                       parallel.
+  Parquet            : a compact table file format that Spark reads very fast.
+  Source / Target    : the two tables a test can look at ("source" = input data,
+                       "target" = processed/output data).
+  LLM / gpt-5.2      : the AI language model that drafts the tests.
+  Passed/Failed/Blocked : a test found nothing wrong / found bad rows / could not
+                       run (usually a query error).
+  Mock data          : fake sample data used in early demos. It has been removed
+                       from the real ("api") mode.
+  Job / polling      : long tasks return a ticket (job id); the UI keeps asking
+                       "done yet?" until the result is ready.
+
+================================================================================
+ 20. FAQ — LIKELY MANAGER QUESTIONS (with short answers)
+================================================================================
+Q: What does this project actually do, in one line?
+A: It automatically writes and runs data-quality tests on a dataset using AI +
+   Spark, and shows pass/fail results on a dashboard.
+
+Q: Is it using real data and real AI, or a demo?
+A: Real. In "api" mode every step is real: real uploads/SQL, real profiling,
+   real AI-generated tests, real Spark execution, real dashboard. Mock/demo data
+   was removed.
+
+Q: Which AI model is it, and where does it run?
+A: gpt-5.2, called through the EY Incubator Azure OpenAI gateway in JSON mode.
+   The keys are kept secret in a .env file.
+
+Q: Why SQLite and not PostgreSQL?
+A: The office laptop could not run PostgreSQL, so SQLite (a single-file database,
+   no server needed) was used. The code is written to move to a bigger database
+   later without a rewrite.
+
+Q: What is PySpark doing?
+A: Two jobs — (1) profiling the data (summarizing columns) and (2) running every
+   test query against the data fast enough to scale to millions of rows.
+
+Q: Can it connect to our real SQL Server?
+A: Yes. The connector is built on SQLAlchemy + pyodbc, auto-detects the ODBC
+   driver, and connects to SQL Server in production; locally it uses SQLite.
+
+Q: How are the five "phases" split?
+A: Phase 1 core engine, Phase 2 AI generation, Phase 3 scalability study,
+   Phase 4 Spark execution, Phase 5 orchestration/dashboard. All implemented.
+
+Q: Were there any problems found?
+A: Yes, and they are known: some AI-generated SQL uses strict casting/date
+   parsing that errors on dirty values (shows as "Blocked") — the fix is to make
+   the AI use try_cast/try_to_date. There is also some duplicate generation.
+   These are quality improvements, not blockers; the core pipeline works.
+
+Q: How was it tested?
+A: End-to-end in a real browser, both CSV and SQL paths, from small datasets
+   (3 columns) to wide ones (120 columns), confirming generation, execution, and
+   correct defect detection, plus the dashboard and CSV export.
+
+Q: What is left to do / next steps?
+A: Harden the AI prompt (try_cast/try_to_date) to remove "Blocked" tests,
+   de-duplicate generated tests, make the historical "Run again" fully real, and
+   (when ready) move from SQLite to a production database.
+
+================================================================================
+ END OF CONTEXT
+================================================================================
